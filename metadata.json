@@ -1,0 +1,6 @@
+{
+  "name": "Mishmish AI",
+  "description": "Animated Egyptian Arabic AI robot companion with voice chat, floating overlay, Ludo Pro, stories, cartoon studio, radio, prayer times, virtual room, and personal assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
