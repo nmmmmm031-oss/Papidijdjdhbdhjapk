@@ -1,0 +1,106 @@
+name: Build & Release Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java Temurin 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Create temporary debug keystore if missing
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              echo "Restoring debug.keystore from debug.keystore.base64..."
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              echo "Generating temporary debug.keystore for CI build only..."
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Verify APK exists, is non-empty, and is valid
+        id: verify_apk
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::APK file not found at $APK_PATH"
+            exit 1
+          fi
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::APK file is empty at $APK_PATH"
+            exit 1
+          fi
+          unzip -t "$APK_PATH" > /dev/null
+          SIZE_BYTES=$(stat -c%s "$APK_PATH")
+          echo "Verified valid APK: $APK_PATH ($SIZE_BYTES bytes)"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK directly to GitHub Releases
+        id: publish_release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="apk-v${{ github.run_number }}.${{ github.run_attempt }}"
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          gh release create "$TAG" "$APK_PATH" \
+            --title "Mishmish AI Debug APK (${{ github.run_number }}.${{ github.run_attempt }})" \
+            --notes "Direct Android Debug APK built automatically with Java Temurin 17 and Gradle 9.3.1. File size: ${{ steps.verify_apk.outputs.apk_size }} bytes." \
+            --latest
+
+      - name: Warn if Release publishing failed
+        if: steps.publish_release.outcome == 'failure'
+        run: |
+          echo "::warning::Publishing to GitHub Releases failed. The APK is safely preserved as the GitHub Actions Artifact named 'app-debug-apk'."
+          echo "### Warning" >> "$GITHUB_STEP_SUMMARY"
+          echo "Publishing to **GitHub Releases** failed, but the APK was verified and uploaded as the **app-debug-apk** Actions Artifact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary keystore from workspace
+        if: always()
+        run: |
+          if [ -f debug.keystore ]; then
+            rm -f debug.keystore
+          fi
